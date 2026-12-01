@@ -76,3 +76,11 @@ val md_theme_dark_scrim = Color(0xFF000000)
 @get:Composable
 val ColorScheme.topAppBarColor: Color
     get() = surface
+
+@get:Composable
+val ColorScheme.lightGreen: Color
+    get() = Color(0xFF4CAF50)
+
+@get:Composable
+val ColorScheme.red: Color
+    get() = error
