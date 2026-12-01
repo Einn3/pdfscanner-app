@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
+import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
@@ -228,8 +229,8 @@ class PdfBuilderEngine(
         val h = bitmap.height
         if (w < 120 || h < 120) return bitmap
 
-        val sampleW = 160
-        val sampleH = (sampleW * (h.toFloat() / w.toFloat())).toInt().coerceAtLeast(120)
+        val sampleW = 240
+        val sampleH = (sampleW * (h.toFloat() / w.toFloat())).toInt().coerceAtLeast(160)
         val small = Bitmap.createScaledBitmap(bitmap, sampleW, sampleH, true)
 
         val luma = FloatArray(sampleW * sampleH)
@@ -243,6 +244,23 @@ class PdfBuilderEngine(
             val g = (p ushr 8) and 0xFF
             val b = p and 0xFF
             luma[i] = 0.299f * r + 0.587f * g + 0.114f * b
+        }
+
+        // Gradiente Sobel para localizar bordes reales del documento o recuadro aunque el fondo varíe
+        val grad = FloatArray(sampleW * sampleH)
+        var maxGrad = 1f
+        for (y in 1 until sampleH - 1) {
+            val rowOff = y * sampleW
+            for (x in 1 until sampleW - 1) {
+                val gx = -luma[rowOff - sampleW + x - 1] + luma[rowOff - sampleW + x + 1] -
+                    2f * luma[rowOff + x - 1] + 2f * luma[rowOff + x + 1] -
+                    luma[rowOff + sampleW + x - 1] + luma[rowOff + sampleW + x + 1]
+                val gy = -luma[rowOff - sampleW + x - 1] - 2f * luma[rowOff - sampleW + x] - luma[rowOff - sampleW + x + 1] +
+                    luma[rowOff + sampleW + x - 1] + 2f * luma[rowOff + sampleW + x] + luma[rowOff + sampleW + x + 1]
+                val mag = kotlin.math.hypot(gx.toDouble(), gy.toDouble()).toFloat()
+                grad[rowOff + x] = mag
+                if (mag > maxGrad) maxGrad = mag
+            }
         }
 
         // Promedio de luminancia en el borde exterior para identificar el fondo
@@ -260,54 +278,65 @@ class PdfBuilderEngine(
         }
         val bgLuma = borderSum / borderCount.coerceAtLeast(1)
 
-        // Detecta filas y columnas con suficiente diferencia de luminancia respecto al fondo
-        val rowDiffThreshold = 22f
-        val colDiffThreshold = 22f
+        val gradThreshold = maxGrad * 0.22f
+        val lumaDiffThreshold = 16f
 
         var topS = 0
-        while (topS < sampleH / 3) {
-            var hits = 0
-            for (x in 0 until sampleW) {
-                if (kotlin.math.abs(luma[topS * sampleW + x] - bgLuma) > rowDiffThreshold) hits++
+        val maxTop = (sampleH * 0.45f).toInt()
+        while (topS < maxTop) {
+            var strongHits = 0
+            for (x in 2 until sampleW - 2) {
+                val gVal = grad[topS * sampleW + x]
+                val dVal = kotlin.math.abs(luma[topS * sampleW + x] - bgLuma)
+                if (gVal > gradThreshold || dVal > lumaDiffThreshold) strongHits++
             }
-            if (hits > sampleW * 0.25f) break
+            if (strongHits > sampleW * 0.14f) break
             topS++
         }
 
         var bottomS = sampleH - 1
-        while (bottomS > (sampleH * 2) / 3) {
-            var hits = 0
-            for (x in 0 until sampleW) {
-                if (kotlin.math.abs(luma[bottomS * sampleW + x] - bgLuma) > rowDiffThreshold) hits++
+        val minBottom = (sampleH * 0.55f).toInt()
+        while (bottomS > minBottom) {
+            var strongHits = 0
+            for (x in 2 until sampleW - 2) {
+                val gVal = grad[bottomS * sampleW + x]
+                val dVal = kotlin.math.abs(luma[bottomS * sampleW + x] - bgLuma)
+                if (gVal > gradThreshold || dVal > lumaDiffThreshold) strongHits++
             }
-            if (hits > sampleW * 0.25f) break
+            if (strongHits > sampleW * 0.14f) break
             bottomS--
         }
 
         var leftS = 0
-        while (leftS < sampleW / 3) {
-            var hits = 0
+        val maxLeft = (sampleW * 0.45f).toInt()
+        while (leftS < maxLeft) {
+            var strongHits = 0
             for (y in topS..bottomS) {
-                if (kotlin.math.abs(luma[y * sampleW + leftS] - bgLuma) > colDiffThreshold) hits++
+                val gVal = grad[y * sampleW + leftS]
+                val dVal = kotlin.math.abs(luma[y * sampleW + leftS] - bgLuma)
+                if (gVal > gradThreshold || dVal > lumaDiffThreshold) strongHits++
             }
-            if (hits > (bottomS - topS + 1) * 0.25f) break
+            if (strongHits > (bottomS - topS + 1) * 0.14f) break
             leftS++
         }
 
         var rightS = sampleW - 1
-        while (rightS > (sampleW * 2) / 3) {
-            var hits = 0
+        val minRight = (sampleW * 0.55f).toInt()
+        while (rightS > minRight) {
+            var strongHits = 0
             for (y in topS..bottomS) {
-                if (kotlin.math.abs(luma[y * sampleW + rightS] - bgLuma) > colDiffThreshold) hits++
+                val gVal = grad[y * sampleW + rightS]
+                val dVal = kotlin.math.abs(luma[y * sampleW + rightS] - bgLuma)
+                if (gVal > gradThreshold || dVal > lumaDiffThreshold) strongHits++
             }
-            if (hits > (bottomS - topS + 1) * 0.25f) break
+            if (strongHits > (bottomS - topS + 1) * 0.14f) break
             rightS--
         }
 
-        val normLeft = (leftS.toFloat() / sampleW).coerceIn(0f, 0.35f)
-        val normTop = (topS.toFloat() / sampleH).coerceIn(0f, 0.35f)
-        val normRight = ((rightS + 1).toFloat() / sampleW).coerceIn(0.65f, 1f)
-        val normBottom = ((bottomS + 1).toFloat() / sampleH).coerceIn(0.65f, 1f)
+        val normLeft = (leftS.toFloat() / sampleW).coerceIn(0f, 0.42f)
+        val normTop = (topS.toFloat() / sampleH).coerceIn(0f, 0.42f)
+        val normRight = ((rightS + 1).toFloat() / sampleW).coerceIn(0.58f, 1f)
+        val normBottom = ((bottomS + 1).toFloat() / sampleH).coerceIn(0.58f, 1f)
 
         // Margen pequeño del 2% para no cortar bordes de texto/recuadro
         val padX = (w * 0.02f).toInt()
@@ -321,15 +350,115 @@ class PdfBuilderEngine(
         val cropW = cropRight - cropLeft
         val cropH = cropBottom - cropTop
 
-        // Solo aplica recorte si realmente recorta al menos 6% del área y conserva al menos 35%
+        // Solo aplica recorte si recorta al menos 3% del área y conserva al menos 25%
         val origArea = (w * h).toFloat()
         val croppedArea = (cropW * cropH).toFloat()
         val ratio = croppedArea / origArea.coerceAtLeast(1f)
-        if (ratio !in 0.35f..0.94f) {
+        if (ratio !in 0.25f..0.97f) {
             return bitmap
         }
 
-        return Bitmap.createBitmap(bitmap, cropLeft, cropTop, cropW, cropH)
+        val rectCropped = Bitmap.createBitmap(bitmap, cropLeft, cropTop, cropW, cropH)
+        return deskewAndRectifyQuad(rectCropped)
+    }
+
+    /**
+     * Estima las 4 esquinas del documento dentro del recuadro y endereza/encuadra
+     * con transformación perspectiva cuando hay inclinación o trapecio visible.
+     */
+    private fun deskewAndRectifyQuad(source: Bitmap): Bitmap {
+        val w = source.width
+        val h = source.height
+        if (w < 120 || h < 120) return source
+
+        val sampleW = 140
+        val sampleH = (sampleW * (h.toFloat() / w.toFloat())).toInt().coerceAtLeast(100)
+        val small = Bitmap.createScaledBitmap(source, sampleW, sampleH, true)
+
+        val luma = FloatArray(sampleW * sampleH)
+        val pixels = IntArray(sampleW * sampleH)
+        small.getPixels(pixels, 0, sampleW, 0, 0, sampleW, sampleH)
+        small.recycle()
+
+        for (i in pixels.indices) {
+            val p = pixels[i]
+            luma[i] = 0.299f * ((p ushr 16) and 0xFF) +
+                0.587f * ((p ushr 8) and 0xFF) +
+                0.114f * (p and 0xFF)
+        }
+
+        // Busca el primer píxel de contenido/borde desde cada esquina hacia el centro
+        fun firstHitFrom(startX: Int, startY: Int, dx: Float, dy: Float): PointF {
+            var x = startX.toFloat()
+            var y = startY.toFloat()
+            val maxSteps = kotlin.math.hypot(sampleW.toDouble(), sampleH.toDouble()).toInt() / 2
+            var prev = luma[(y.toInt().coerceIn(0, sampleH - 1)) * sampleW + (x.toInt().coerceIn(0, sampleW - 1))]
+            for (step in 0 until maxSteps) {
+                x += dx
+                y += dy
+                val ix = x.toInt()
+                val iy = y.toInt()
+                if (ix !in 1 until sampleW - 1 || iy !in 1 until sampleH - 1) break
+                val cur = luma[iy * sampleW + ix]
+                if (kotlin.math.abs(cur - prev) > 18f) {
+                    return PointF(
+                        (ix.toFloat() / sampleW).coerceIn(0f, 0.25f),
+                        (iy.toFloat() / sampleH).coerceIn(0f, 0.25f)
+                    )
+                }
+                prev = cur
+            }
+            return PointF(0f, 0f)
+        }
+
+        val tlN = firstHitFrom(0, 0, 1f, 0.85f)
+        val trN = firstHitFrom(sampleW - 1, 0, -1f, 0.85f)
+        val blN = firstHitFrom(0, sampleH - 1, 1f, -0.85f)
+        val brN = firstHitFrom(sampleW - 1, sampleH - 1, -1f, -0.85f)
+
+        val tl = PointF(tlN.x * w, tlN.y * h)
+        val tr = PointF(w - trN.x * w, trN.y * h)
+        val bl = PointF(blN.x * w, h - blN.y * h)
+        val br = PointF(w - brN.x * w, h - brN.y * h)
+
+        val topWidth = kotlin.math.hypot((tr.x - tl.x).toDouble(), (tr.y - tl.y).toDouble()).toFloat()
+        val bottomWidth = kotlin.math.hypot((br.x - bl.x).toDouble(), (br.y - bl.y).toDouble()).toFloat()
+        val leftHeight = kotlin.math.hypot((bl.x - tl.x).toDouble(), (bl.y - tl.y).toDouble()).toFloat()
+        val rightHeight = kotlin.math.hypot((br.x - tr.x).toDouble(), (br.y - tr.y).toDouble()).toFloat()
+
+        val targetW = maxOf(topWidth, bottomWidth).toInt().coerceAtLeast(100)
+        val targetH = maxOf(leftHeight, rightHeight).toInt().coerceAtLeast(100)
+
+        // Si el cuadrilátero ya es prácticamente un rectángulo alineado, conserva el recorte directo
+        val skewDelta = kotlin.math.abs(tl.y - tr.y) + kotlin.math.abs(bl.y - br.y) +
+            kotlin.math.abs(tl.x - bl.x) + kotlin.math.abs(tr.x - br.x)
+        if (skewDelta < (w + h) * 0.03f) {
+            return source
+        }
+
+        val srcQuad = floatArrayOf(
+            tl.x, tl.y,
+            tr.x, tr.y,
+            br.x, br.y,
+            bl.x, bl.y
+        )
+        val dstQuad = floatArrayOf(
+            0f, 0f,
+            targetW.toFloat(), 0f,
+            targetW.toFloat(), targetH.toFloat(),
+            0f, targetH.toFloat()
+        )
+        val perspective = android.graphics.Matrix().apply {
+            setPolyToPoly(srcQuad, 0, dstQuad, 0, 4)
+        }
+
+        val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.WHITE)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(source, perspective, paint)
+        source.recycle()
+        return out
     }
 
     private fun drawBitmapCentered(canvas: Canvas, bitmap: Bitmap, width: Int, height: Int) {
