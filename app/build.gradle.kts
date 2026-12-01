@@ -43,6 +43,19 @@ android {
         } catch (_: FileNotFoundException) {
             println("Warning: keystore.properties file not found.")
         }
+
+        val ciStoreFile = System.getenv("ANDROID_KEYSTORE_PATH")
+        val ciStorePassword = System.getenv("ANDROID_STORE_PASSWORD")
+        val ciKeyAlias = System.getenv("ANDROID_KEY_ALIAS")
+        val ciKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+        if (!ciStoreFile.isNullOrBlank() && !ciStorePassword.isNullOrBlank() && !ciKeyAlias.isNullOrBlank() && !ciKeyPassword.isNullOrBlank()) {
+            create("ciRelease") {
+                storeFile = file(ciStoreFile)
+                storePassword = ciStorePassword
+                keyAlias = ciKeyAlias
+                keyPassword = ciKeyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -59,7 +72,11 @@ android {
                 "proguard-rules.pro"
             )
             signingConfig = try {
-                signingConfigs.getByName("release")
+                if (!System.getenv("ANDROID_KEYSTORE_PATH").isNullOrBlank()) {
+                    signingConfigs.getByName("ciRelease")
+                } else {
+                    signingConfigs.getByName("release")
+                }
             } catch (_: UnknownDomainObjectException) {
                 null
             }
