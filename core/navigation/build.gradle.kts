@@ -1,11 +1,9 @@
 @Suppress("DSL_SCOPE_VIOLATION")
 plugins {
-   id("core-compose-module")
+    id("core-compose-module")
 }
 
-
 dependencies {
-    //Compose
     implementation(platform(libs.compose.bom))
     implementation(libs.bundles.compose)
     debugImplementation(libs.bundles.compose.debug)
@@ -17,9 +15,6 @@ dependencies {
     implementation(projects.core.domain)
 
     implementation(projects.feature.home)
-    implementation(projects.feature.onboarding)
-    implementation(projects.feature.subscription)
-    implementation(projects.feature.chatList)
-    implementation(projects.feature.people)
-    implementation(projects.feature.userProfile)
+    implementation(projects.feature.scannerHome)
+    implementation(projects.feature.pdfDetail)
 }

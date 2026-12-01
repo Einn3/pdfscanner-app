@@ -1,15 +1,10 @@
 import com.android.build.api.variant.ApplicationAndroidComponentsExtension
-import com.google.firebase.crashlytics.buildtools.gradle.CrashlyticsExtension
 import java.io.FileNotFoundException
 import java.util.Properties
 
 plugins {
     id("com.android.application")
     alias(libs.plugins.compose.compiler)
-
-    alias(libs.plugins.google.services)
-    alias(libs.plugins.crashlytics)
-    alias(libs.plugins.performance.monitor)
 }
 
 android {
@@ -19,7 +14,6 @@ android {
             minorApiLevel = libs.versions.sdk.compile.minor.get().toInt()
         }
     }
-
 
     defaultConfig {
         applicationId = "com.mobiledevpro"
@@ -46,7 +40,7 @@ android {
                 keyAlias = keystoreProperties["KEYSTORE_ALIAS"] as String
                 keyPassword = keystoreProperties["KEYPWD"] as String
             }
-        } catch (e: FileNotFoundException) {
+        } catch (_: FileNotFoundException) {
             println("Warning: keystore.properties file not found.")
         }
     }
@@ -54,10 +48,6 @@ android {
     buildTypes {
         getByName("debug") {
             isDebuggable = true
-
-            configure<CrashlyticsExtension> {
-                mappingFileUploadEnabled = false
-            }
         }
 
         getByName("release") {
@@ -70,18 +60,8 @@ android {
             )
             signingConfig = try {
                 signingConfigs.getByName("release")
-            } catch (e: UnknownDomainObjectException) {
-                println("SigningConfig with not found. Skipping...")
+            } catch (_: UnknownDomainObjectException) {
                 null
-            }
-
-            configure<CrashlyticsExtension> {
-                mappingFileUploadEnabled = true
-            }
-
-            // This packs native symbols into the AAB, allowing Google Play to symbolicate native crashes
-            ndk {
-                debugSymbolLevel = "full"
             }
         }
     }
@@ -91,12 +71,12 @@ android {
     productFlavors {
         create("production") {
             dimension = "default"
-            applicationIdSuffix = ".closetalk.app"
+            applicationIdSuffix = ".folioscan.app"
         }
 
         create("dev") {
             dimension = "default"
-            applicationIdSuffix = ".apptemplate.compose"
+            applicationIdSuffix = ".folioscan.dev"
             isDefault = true
         }
     }
@@ -104,7 +84,6 @@ android {
     compileOptions {
         isCoreLibraryDesugaringEnabled = true
     }
-
 
     buildFeatures {
         compose = true
@@ -120,40 +99,18 @@ kotlin {
     jvmToolchain(libs.versions.jdkVersion.get().toInt())
 }
 
-
 dependencies {
-
     implementation(libs.androidx.core.ktx)
     coreLibraryDesugaring(libs.desugaring)
     implementation(libs.bundles.lifecycle)
 
     implementation(projects.core.navigation)
-
-    implementation(libs.firebase.performance)
     implementation(projects.core.analytics)
     implementation(projects.core.database)
+    implementation(projects.feature.main)
 
     testImplementation(libs.bundles.test.common)
-
-    // Exclude Firebase from your Android tests due to errors "Could not resolve all files for configuration"
-    androidTestImplementation(libs.firebase.performance) {
-        exclude(group = "com.google.firebase", module = "firebase-perf")
-    }
-    androidTestImplementation(libs.firebase.analytics) {
-        exclude(group = "com.google.firebase", module = "firebase-analytics")
-    }
-    androidTestImplementation(libs.firebase.crashlytics) {
-        exclude(group = "com.google.firebase", module = "firebase-crashlytics")
-    }
-
-    implementation(projects.feature.main)
-    implementation(projects.feature.sync)
 }
-
-
-
-//This task is used for .AAB file renaming to following format:
-//{application_id}-v{version_name}-build{version_code}-{product_flavor}-{build_type}.aab
 
 abstract class RenameBundleTask : DefaultTask() {
     @get:Input
@@ -187,15 +144,9 @@ abstract class RenameBundleTask : DefaultTask() {
                             .replace("--", "-")
 
                     val targetFile = File(bundleDir, newFileName)
-
-                    if (targetFile.exists()) {
-                        targetFile.delete()
-                    }
-
+                    if (targetFile.exists()) targetFile.delete()
                     if (aabFile.renameTo(targetFile)) {
                         logger.lifecycle("Successfully renamed ${aabFile.name} to $newFileName")
-                    } else {
-                        logger.error("Error: Failed to rename ${aabFile.name} to $newFileName")
                     }
                 }
             }
