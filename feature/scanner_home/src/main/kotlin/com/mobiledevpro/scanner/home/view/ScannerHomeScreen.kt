@@ -27,23 +27,29 @@ import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -68,6 +74,7 @@ fun ScannerHomeScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val activity = context.findActivity()
+    var scanMenuExpanded by remember { mutableStateOf(false) }
 
     val scannerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
@@ -143,24 +150,86 @@ fun ScannerHomeScreen(
         Scaffold(
             containerColor = MaterialTheme.colorScheme.surface,
             floatingActionButton = {
-                ExtendedFloatingActionButton(
-                    onClick = { launchDocumentScanner() },
-                    shape = RoundedCornerShape(24.dp),
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    icon = {
-                        Icon(
-                            imageVector = Icons.Rounded.CameraAlt,
-                            contentDescription = null
+                Box {
+                    SmallFloatingActionButton(
+                        onClick = { scanMenuExpanded = !scanMenuExpanded },
+                        shape = RoundedCornerShape(16.dp),
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DocumentScanner,
+                                contentDescription = "Opciones de escaneo",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Escanear",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            Icon(
+                                imageVector = if (scanMenuExpanded) {
+                                    Icons.Rounded.ExpandLess
+                                } else {
+                                    Icons.Rounded.ExpandMore
+                                },
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = scanMenuExpanded,
+                        onDismissRequest = { scanMenuExpanded = false },
+                        shape = RoundedCornerShape(18.dp)
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "Cámara",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.CameraAlt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                scanMenuExpanded = false
+                                launchDocumentScanner()
+                            }
                         )
-                    },
-                    text = {
-                        Text(
-                            text = "Escanear PDF",
-                            style = MaterialTheme.typography.labelLarge
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "Galería",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.PhotoLibrary,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                scanMenuExpanded = false
+                                galleryPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }
                         )
                     }
-                )
+                }
             }
         ) { innerPadding ->
             when (val state = uiState) {
@@ -198,11 +267,6 @@ fun ScannerHomeScreen(
                         isBuildingPdf = state.isBuildingPdf,
                         statusBanner = state.statusBanner,
                         onSearchChanged = viewModel::onSearchQueryChanged,
-                        onPickFromGallery = {
-                            galleryPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
                         onOpenDocument = onOpenDocument,
                         onDeleteDocument = viewModel::onDeleteDocument,
                         onDismissBanner = viewModel::dismissBanner,
@@ -221,7 +285,6 @@ private fun ScannerHomeContent(
     isBuildingPdf: Boolean,
     statusBanner: String?,
     onSearchChanged: (String) -> Unit,
-    onPickFromGallery: () -> Unit,
     onOpenDocument: (String) -> Unit,
     onDeleteDocument: (ScannedDocument) -> Unit,
     onDismissBanner: () -> Unit,
@@ -233,7 +296,7 @@ private fun ScannerHomeContent(
             start = 18.dp,
             end = 18.dp,
             top = 18.dp,
-            bottom = 104.dp
+            bottom = 92.dp
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -249,31 +312,6 @@ private fun ScannerHomeContent(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            }
-        }
-
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FilledTonalButton(
-                    onClick = onPickFromGallery,
-                    shape = RoundedCornerShape(18.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                    )
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.PhotoLibrary,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Desde galería")
-                }
             }
         }
 
