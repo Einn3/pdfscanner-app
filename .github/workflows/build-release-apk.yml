@@ -5,6 +5,10 @@ on:
   push:
     branches: [ main, master ]
 
+concurrency:
+  group: folioscan-release-apk
+  cancel-in-progress: true
+
 jobs:
   build-release-apk:
     runs-on: ubuntu-latest

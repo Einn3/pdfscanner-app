@@ -97,7 +97,7 @@ fun DocumentCard(
             ) {
                 Text(
                     text = document.title,
-                    style = MaterialTheme.colorScheme.titleMedium,
+                    style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -113,7 +113,7 @@ fun DocumentCard(
                     ) {
                         Text(
                             text = pagesLabel,
-                            style = MaterialTheme.colorScheme.labelMedium,
+                            style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         )
@@ -121,7 +121,7 @@ fun DocumentCard(
 
                     Text(
                         text = sizeText,
-                        style = MaterialTheme.colorScheme.bodyMedium,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -138,7 +138,7 @@ fun DocumentCard(
                     )
                     Text(
                         text = dateText,
-                        style = MaterialTheme.colorScheme.labelMedium,
+                        style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
