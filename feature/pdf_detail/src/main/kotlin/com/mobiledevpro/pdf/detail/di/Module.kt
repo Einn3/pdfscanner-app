@@ -12,7 +12,7 @@ val featurePdfDetailModule = module {
     scope<PdfDetailViewModel> {
         viewModelOf(::PdfDetailViewModel)
         scoped { get<AppDatabase>().scannedDocumentDao() }
-        scopedOf(::ObserveDocumentByIdUseCase)
-        scopedOf(::RenameDocumentUseCase)
+        scoped { ObserveDocumentByIdUseCase(get()) }
+        scoped { RenameDocumentUseCase(get()) }
     }
 }

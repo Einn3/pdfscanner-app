@@ -16,8 +16,8 @@ val featureScannerHomeModule = module {
         viewModelOf(::ScannerHomeViewModel)
         scoped { PdfBuilderEngine(androidContext()) }
         scoped { get<AppDatabase>().scannedDocumentDao() }
-        scopedOf(::ObserveDocumentsUseCase)
-        scopedOf(::CreatePdfFromImagesUseCase)
-        scopedOf(::DeleteDocumentUseCase)
+        scoped { ObserveDocumentsUseCase(get()) }
+        scoped { CreatePdfFromImagesUseCase(get(), get()) }
+        scoped { DeleteDocumentUseCase(get()) }
     }
 }
