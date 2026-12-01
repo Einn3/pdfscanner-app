@@ -224,6 +224,10 @@ class PdfBuilderEngine(
         return enhanced
     }
 
+    /**
+     * Detecta la región real del documento/hoja/recuadro mediante proyección de bordes
+     * y gradiente Sobel, evitando que textos, logos o reflejos aislados desvíen el recorte.
+     */
     private fun cropDocumentFrame(bitmap: Bitmap): Bitmap {
         val w = bitmap.width
         val h = bitmap.height
@@ -234,19 +238,23 @@ class PdfBuilderEngine(
         val small = Bitmap.createScaledBitmap(bitmap, sampleW, sampleH, true)
 
         val luma = FloatArray(sampleW * sampleH)
+        val sat = FloatArray(sampleW * sampleH)
         val pixels = IntArray(sampleW * sampleH)
         small.getPixels(pixels, 0, sampleW, 0, 0, sampleW, sampleH)
         small.recycle()
 
         for (i in pixels.indices) {
             val p = pixels[i]
-            val r = (p ushr 16) and 0xFF
-            val g = (p ushr 8) and 0xFF
-            val b = p and 0xFF
+            val r = ((p ushr 16) and 0xFF).toFloat()
+            val g = ((p ushr 8) and 0xFF).toFloat()
+            val b = (p and 0xFF).toFloat()
             luma[i] = 0.299f * r + 0.587f * g + 0.114f * b
+            val maxC = maxOf(r, g, b)
+            val minC = minOf(r, g, b)
+            sat[i] = maxC - minC
         }
 
-        // Gradiente Sobel para localizar bordes reales del documento o recuadro
+        // Gradiente Sobel para localizar bordes estructurales del documento
         val grad = FloatArray(sampleW * sampleH)
         var gradSum = 0.0
         var gradSamples = 0
@@ -265,139 +273,110 @@ class PdfBuilderEngine(
             }
         }
         val meanGrad = (gradSum / gradSamples.coerceAtLeast(1)).toFloat()
-        val gradThreshold = maxOf(meanGrad * 1.45f, 18f)
+        val gradThreshold = maxOf(meanGrad * 1.35f, 15f)
 
-        // Mediana aproximada del borde exterior para estimar el fondo real sin que una esquina con texto/logo lo contamine
-        val borderValues = ArrayList<Float>(sampleW * 2 + sampleH * 2)
+        // Estima luminancia y saturación de fondo con la mediana de una franja perimetral de 4 px
+        val borderLuma = ArrayList<Float>(sampleW * 8 + sampleH * 8)
+        val borderSat = ArrayList<Float>(sampleW * 8 + sampleH * 8)
+        for (b in 0 until 4) {
+            for (x in 0 until sampleW) {
+                val topIdx = b * sampleW + x
+                val botIdx = (sampleH - 1 - b) * sampleW + x
+                borderLuma.add(luma[topIdx])
+                borderLuma.add(luma[botIdx])
+                borderSat.add(sat[topIdx])
+                borderSat.add(sat[botIdx])
+            }
+            for (y in 4 until sampleH - 4) {
+                val leftIdx = y * sampleW + b
+                val rightIdx = y * sampleW + (sampleW - 1 - b)
+                borderLuma.add(luma[leftIdx])
+                borderLuma.add(luma[rightIdx])
+                borderSat.add(sat[leftIdx])
+                borderSat.add(sat[rightIdx])
+            }
+        }
+        borderLuma.sort()
+        borderSat.sort()
+        val bgLuma = borderLuma[borderLuma.size / 2]
+        val bgSat = borderSat[borderSat.size / 2]
+
+        fun isDocPixel(idx: Int): Boolean {
+            val lDiff = kotlin.math.abs(luma[idx] - bgLuma)
+            val sDiff = kotlin.math.abs(sat[idx] - bgSat)
+            val isLightPaper = luma[idx] > bgLuma + 16f && sat[idx] < 50f
+            val isColorPanel = sDiff > 22f && lDiff > 8f
+            return grad[idx] > gradThreshold || lDiff > 20f || isLightPaper || isColorPanel
+        }
+
+        // Acumula energía de documento por fila y por columna para ubicar la caja del documento
+        val rowEnergy = FloatArray(sampleH)
+        val colEnergy = FloatArray(sampleW)
+        for (y in 0 until sampleH) {
+            var count = 0
+            for (x in 2 until sampleW - 2) {
+                if (isDocPixel(y * sampleW + x)) count++
+            }
+            rowEnergy[y] = count.toFloat() / (sampleW - 4).coerceAtLeast(1)
+        }
         for (x in 0 until sampleW) {
-            borderValues.add(luma[x])
-            borderValues.add(luma[(sampleH - 1) * sampleW + x])
-        }
-        for (y in 1 until sampleH - 1) {
-            borderValues.add(luma[y * sampleW])
-            borderValues.add(luma[y * sampleW + (sampleW - 1)])
-        }
-        borderValues.sort()
-        val bgLuma = borderValues[borderValues.size / 2]
-        val lumaDiffThreshold = 20f
-
-        // Busca el primer borde consistente (al menos 2 filas/columnas seguidas con actividad)
-        fun findTopEdge(): Int {
-            val limit = (sampleH * 0.42f).toInt()
-            var y = 1
-            while (y < limit) {
-                var hits = 0
-                for (x in 3 until sampleW - 3) {
-                    if (grad[y * sampleW + x] > gradThreshold ||
-                        kotlin.math.abs(luma[y * sampleW + x] - bgLuma) > lumaDiffThreshold
-                    ) hits++
-                }
-                if (hits > sampleW * 0.22f) {
-                    var nextHits = 0
-                    val ny = (y + 1).coerceAtMost(sampleH - 2)
-                    for (x in 3 until sampleW - 3) {
-                        if (grad[ny * sampleW + x] > gradThreshold ||
-                            kotlin.math.abs(luma[ny * sampleW + x] - bgLuma) > lumaDiffThreshold
-                        ) nextHits++
-                    }
-                    if (nextHits > sampleW * 0.20f) return y
-                }
-                y++
+            var count = 0
+            for (y in 2 until sampleH - 2) {
+                if (isDocPixel(y * sampleW + x)) count++
             }
-            return 0
+            colEnergy[x] = count.toFloat() / (sampleH - 4).coerceAtLeast(1)
         }
 
-        fun findBottomEdge(): Int {
-            val limit = (sampleH * 0.58f).toInt()
-            var y = sampleH - 2
-            while (y > limit) {
-                var hits = 0
-                for (x in 3 until sampleW - 3) {
-                    if (grad[y * sampleW + x] > gradThreshold ||
-                        kotlin.math.abs(luma[y * sampleW + x] - bgLuma) > lumaDiffThreshold
-                    ) hits++
-                }
-                if (hits > sampleW * 0.22f) {
-                    var prevHits = 0
-                    val py = (y - 1).coerceAtLeast(1)
-                    for (x in 3 until sampleW - 3) {
-                        if (grad[py * sampleW + x] > gradThreshold ||
-                            kotlin.math.abs(luma[py * sampleW + x] - bgLuma) > lumaDiffThreshold
-                        ) prevHits++
-                    }
-                    if (prevHits > sampleW * 0.20f) return y
-                }
-                y--
-            }
-            return sampleH - 1
+        // Busca el inicio y fin de la región principal donde la densidad de documento supera el umbral
+        val rowThresh = 0.24f
+        val colThresh = 0.24f
+
+        var topS = 0
+        while (topS < (sampleH * 0.48f).toInt()) {
+            val e0 = rowEnergy[topS]
+            val e1 = rowEnergy[(topS + 1).coerceAtMost(sampleH - 1)]
+            val e2 = rowEnergy[(topS + 2).coerceAtMost(sampleH - 1)]
+            if (e0 > rowThresh && e1 > rowThresh * 0.85f && e2 > rowThresh * 0.85f) break
+            topS++
         }
 
-        val topS = findTopEdge()
-        val bottomS = findBottomEdge().coerceAtLeast(topS + 10)
+        var bottomS = sampleH - 1
+        while (bottomS > (sampleH * 0.52f).toInt()) {
+            val e0 = rowEnergy[bottomS]
+            val e1 = rowEnergy[(bottomS - 1).coerceAtLeast(0)]
+            val e2 = rowEnergy[(bottomS - 2).coerceAtLeast(0)]
+            if (e0 > rowThresh && e1 > rowThresh * 0.85f && e2 > rowThresh * 0.85f) break
+            bottomS--
+        }
+        bottomS = bottomS.coerceAtLeast(topS + 12)
 
-        fun findLeftEdge(): Int {
-            val limit = (sampleW * 0.42f).toInt()
-            val span = (bottomS - topS + 1).coerceAtLeast(1)
-            var x = 1
-            while (x < limit) {
-                var hits = 0
-                for (y in topS..bottomS) {
-                    if (grad[y * sampleW + x] > gradThreshold ||
-                        kotlin.math.abs(luma[y * sampleW + x] - bgLuma) > lumaDiffThreshold
-                    ) hits++
-                }
-                if (hits > span * 0.22f) {
-                    var nextHits = 0
-                    val nx = (x + 1).coerceAtMost(sampleW - 2)
-                    for (y in topS..bottomS) {
-                        if (grad[y * sampleW + nx] > gradThreshold ||
-                            kotlin.math.abs(luma[y * sampleW + nx] - bgLuma) > lumaDiffThreshold
-                        ) nextHits++
-                    }
-                    if (nextHits > span * 0.20f) return x
-                }
-                x++
-            }
-            return 0
+        var leftS = 0
+        while (leftS < (sampleW * 0.48f).toInt()) {
+            val e0 = colEnergy[leftS]
+            val e1 = colEnergy[(leftS + 1).coerceAtMost(sampleW - 1)]
+            val e2 = colEnergy[(leftS + 2).coerceAtMost(sampleW - 1)]
+            if (e0 > colThresh && e1 > colThresh * 0.85f && e2 > colThresh * 0.85f) break
+            leftS++
         }
 
-        fun findRightEdge(): Int {
-            val limit = (sampleW * 0.58f).toInt()
-            val span = (bottomS - topS + 1).coerceAtLeast(1)
-            var x = sampleW - 2
-            while (x > limit) {
-                var hits = 0
-                for (y in topS..bottomS) {
-                    if (grad[y * sampleW + x] > gradThreshold ||
-                        kotlin.math.abs(luma[y * sampleW + x] - bgLuma) > lumaDiffThreshold
-                    ) hits++
-                }
-                if (hits > span * 0.22f) {
-                    var prevHits = 0
-                    val px = (x - 1).coerceAtLeast(1)
-                    for (y in topS..bottomS) {
-                        if (grad[y * sampleW + px] > gradThreshold ||
-                            kotlin.math.abs(luma[y * sampleW + px] - bgLuma) > lumaDiffThreshold
-                        ) prevHits++
-                    }
-                    if (prevHits > span * 0.20f) return x
-                }
-                x--
-            }
-            return sampleW - 1
+        var rightS = sampleW - 1
+        while (rightS > (sampleW * 0.52f).toInt()) {
+            val e0 = colEnergy[rightS]
+            val e1 = colEnergy[(rightS - 1).coerceAtLeast(0)]
+            val e2 = colEnergy[(rightS - 2).coerceAtLeast(0)]
+            if (e0 > colThresh && e1 > colThresh * 0.85f && e2 > colThresh * 0.85f) break
+            rightS--
         }
-
-        val leftS = findLeftEdge()
-        val rightS = findRightEdge().coerceAtLeast(leftS + 10)
+        rightS = rightS.coerceAtLeast(leftS + 12)
 
         val normLeft = (leftS.toFloat() / sampleW).coerceIn(0f, 0.45f)
         val normTop = (topS.toFloat() / sampleH).coerceIn(0f, 0.45f)
         val normRight = ((rightS + 1).toFloat() / sampleW).coerceIn(0.55f, 1f)
         val normBottom = ((bottomS + 1).toFloat() / sampleH).coerceIn(0.55f, 1f)
 
-        // Margen mínimo del 0.8% para encuadrar el documento sin dejar franjas gruesas
-        val padX = (w * 0.008f).toInt()
-        val padY = (h * 0.008f).toInt()
+        // Margen de respiro del 1.2% para no morder bordes exteriores ni dejar franjas amplias
+        val padX = (w * 0.012f).toInt()
+        val padY = (h * 0.012f).toInt()
 
         val cropLeft = ((w * normLeft).toInt() - padX).coerceIn(0, w - 2)
         val cropTop = ((h * normTop).toInt() - padY).coerceIn(0, h - 2)
@@ -410,7 +389,7 @@ class PdfBuilderEngine(
         val origArea = (w * h).toFloat()
         val croppedArea = (cropW * cropH).toFloat()
         val ratio = croppedArea / origArea.coerceAtLeast(1f)
-        if (ratio !in 0.20f..0.985f) {
+        if (ratio !in 0.18f..0.985f) {
             return bitmap
         }
 
@@ -419,16 +398,16 @@ class PdfBuilderEngine(
     }
 
     /**
-     * Estima las 4 esquinas del documento dentro del recuadro y endereza/encuadra
-     * con transformación perspectiva cuando hay inclinación o trapecio visible.
+     * Estima la inclinación real de los bordes superior e inferior del documento
+     * y endereza la imagen manteniendo todo el contenido dentro del lienzo sin recortes agresivos.
      */
     private fun deskewAndRectifyQuad(source: Bitmap): Bitmap {
         val w = source.width
         val h = source.height
         if (w < 120 || h < 120) return source
 
-        val sampleW = 140
-        val sampleH = (sampleW * (h.toFloat() / w.toFloat())).toInt().coerceAtLeast(100)
+        val sampleW = 160
+        val sampleH = (sampleW * (h.toFloat() / w.toFloat())).toInt().coerceAtLeast(120)
         val small = Bitmap.createScaledBitmap(source, sampleW, sampleH, true)
 
         val luma = FloatArray(sampleW * sampleH)
@@ -443,78 +422,51 @@ class PdfBuilderEngine(
                 0.114f * (p and 0xFF)
         }
 
-        // Busca el primer píxel de contenido/borde desde cada esquina hacia el centro
-        fun firstHitFrom(startX: Int, startY: Int, dx: Float, dy: Float): PointF {
-            var x = startX.toFloat()
-            var y = startY.toFloat()
-            val maxSteps = kotlin.math.hypot(sampleW.toDouble(), sampleH.toDouble()).toInt() / 2
-            var prev = luma[(y.toInt().coerceIn(0, sampleH - 1)) * sampleW + (x.toInt().coerceIn(0, sampleW - 1))]
-            for (step in 0 until maxSteps) {
-                x += dx
-                y += dy
-                val ix = x.toInt()
-                val iy = y.toInt()
-                if (ix !in 1 until sampleW - 1 || iy !in 1 until sampleH - 1) break
-                val cur = luma[iy * sampleW + ix]
-                if (kotlin.math.abs(cur - prev) > 18f) {
-                    return PointF(
-                        (ix.toFloat() / sampleW).coerceIn(0f, 0.25f),
-                        (iy.toFloat() / sampleH).coerceIn(0f, 0.25f)
-                    )
+        fun firstContentRowInBand(xFrom: Int, xTo: Int, yStart: Int, yEnd: Int, step: Int): Float? {
+            val bg = luma[yStart.coerceIn(0, sampleH - 1) * sampleW + ((xFrom + xTo) / 2)]
+            var y = yStart
+            while (y != yEnd) {
+                var active = 0
+                for (x in xFrom..xTo) {
+                    if (kotlin.math.abs(luma[y * sampleW + x] - bg) > 22f) active++
                 }
-                prev = cur
+                if (active > (xTo - xFrom + 1) * 0.30f) {
+                    return y.toFloat() / sampleH
+                }
+                y += step
             }
-            return PointF(0f, 0f)
+            return null
         }
 
-        val tlN = firstHitFrom(0, 0, 1f, 0.85f)
-        val trN = firstHitFrom(sampleW - 1, 0, -1f, 0.85f)
-        val blN = firstHitFrom(0, sampleH - 1, 1f, -0.85f)
-        val brN = firstHitFrom(sampleW - 1, sampleH - 1, -1f, -0.85f)
+        val midX = sampleW / 2
+        val topBandLimit = (sampleH * 0.25f).toInt().coerceAtLeast(4)
+        val botBandLimit = (sampleH * 0.75f).toInt().coerceAtMost(sampleH - 5)
 
-        val tl = PointF(tlN.x * w, tlN.y * h)
-        val tr = PointF(w - trN.x * w, trN.y * h)
-        val bl = PointF(blN.x * w, h - blN.y * h)
-        val br = PointF(w - brN.x * w, h - brN.y * h)
+        val topLeft = firstContentRowInBand(6, midX - 6, 1, topBandLimit, 1)
+        val topRight = firstContentRowInBand(midX + 6, sampleW - 7, 1, topBandLimit, 1)
+        val botLeft = firstContentRowInBand(6, midX - 6, sampleH - 2, botBandLimit, -1)
+        val botRight = firstContentRowInBand(midX + 6, sampleW - 7, sampleH - 2, botBandLimit, -1)
 
-        val topWidth = kotlin.math.hypot((tr.x - tl.x).toDouble(), (tr.y - tl.y).toDouble()).toFloat()
-        val bottomWidth = kotlin.math.hypot((br.x - bl.x).toDouble(), (br.y - bl.y).toDouble()).toFloat()
-        val leftHeight = kotlin.math.hypot((bl.x - tl.x).toDouble(), (bl.y - tl.y).toDouble()).toFloat()
-        val rightHeight = kotlin.math.hypot((br.x - tr.x).toDouble(), (br.y - tr.y).toDouble()).toFloat()
+        val angles = ArrayList<Double>(2)
+        if (topLeft != null && topRight != null) {
+            angles.add(kotlin.math.atan2(((topRight - topLeft) * h).toDouble(), (w * 0.5).toDouble()))
+        }
+        if (botLeft != null && botRight != null) {
+            angles.add(kotlin.math.atan2(((botRight - botLeft) * h).toDouble(), (w * 0.5).toDouble()))
+        }
+        if (angles.isEmpty()) return source
 
-        val targetW = maxOf(topWidth, bottomWidth).toInt().coerceAtLeast(100)
-        val targetH = maxOf(leftHeight, rightHeight).toInt().coerceAtLeast(100)
-
-        // Si el cuadrilátero ya es prácticamente un rectángulo alineado, conserva el recorte directo
-        val skewDelta = kotlin.math.abs(tl.y - tr.y) + kotlin.math.abs(bl.y - br.y) +
-            kotlin.math.abs(tl.x - bl.x) + kotlin.math.abs(tr.x - br.x)
-        if (skewDelta < (w + h) * 0.03f) {
+        val angleDeg = Math.toDegrees(angles.average()).toFloat()
+        if (kotlin.math.abs(angleDeg) !in 1.5f..15f) {
             return source
         }
 
-        val srcQuad = floatArrayOf(
-            tl.x, tl.y,
-            tr.x, tr.y,
-            br.x, br.y,
-            bl.x, bl.y
-        )
-        val dstQuad = floatArrayOf(
-            0f, 0f,
-            targetW.toFloat(), 0f,
-            targetW.toFloat(), targetH.toFloat(),
-            0f, targetH.toFloat()
-        )
-        val perspective = android.graphics.Matrix().apply {
-            setPolyToPoly(srcQuad, 0, dstQuad, 0, 4)
+        val rotMatrix = android.graphics.Matrix().apply {
+            postRotate(-angleDeg, w * 0.5f, h * 0.5f)
         }
-
-        val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        canvas.drawColor(Color.WHITE)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        canvas.drawBitmap(source, perspective, paint)
+        val rotated = Bitmap.createBitmap(source, 0, 0, w, h, rotMatrix, true)
         source.recycle()
-        return out
+        return rotated
     }
 
     private fun drawBitmapCentered(canvas: Canvas, bitmap: Bitmap, width: Int, height: Int) {
