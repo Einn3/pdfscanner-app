@@ -98,28 +98,36 @@ fun ScannerHomeScreen(
             Toast.makeText(context, "No pude abrir la cámara aquí", Toast.LENGTH_SHORT).show()
             return
         }
-        val options = GmsDocumentScannerOptions.Builder()
-            .setGalleryImportAllowed(true)
-            .setPageLimit(20)
-            .setResultFormats(
-                GmsDocumentScannerOptions.RESULT_FORMAT_JPEG,
-                GmsDocumentScannerOptions.RESULT_FORMAT_PDF
-            )
-            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
-            .build()
+        runCatching {
+            val options = GmsDocumentScannerOptions.Builder()
+                .setGalleryImportAllowed(true)
+                .setPageLimit(20)
+                .setResultFormats(
+                    GmsDocumentScannerOptions.RESULT_FORMAT_JPEG,
+                    GmsDocumentScannerOptions.RESULT_FORMAT_PDF
+                )
+                .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+                .build()
 
-        val client = GmsDocumentScanning.getClient(options)
-        client.getStartScanIntent(currentActivity)
-            .addOnSuccessListener { intentSender ->
-                scannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
-            }
-            .addOnFailureListener { err ->
-                Toast.makeText(
-                    context,
-                    "Escáner ML Kit no disponible (${err.localizedMessage ?: "usa galería"})",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
+            val client = GmsDocumentScanning.getClient(options)
+            client.getStartScanIntent(currentActivity)
+                .addOnSuccessListener { intentSender ->
+                    scannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                }
+                .addOnFailureListener { err ->
+                    Toast.makeText(
+                        context,
+                        "Escáner ML Kit no disponible (${err.localizedMessage ?: "usa galería"})",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+        }.onFailure { err ->
+            Toast.makeText(
+                context,
+                "No se pudo iniciar el escáner (${err.localizedMessage ?: "usa galería"})",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     val successState = uiState as? ScannerHomeUIState.Success

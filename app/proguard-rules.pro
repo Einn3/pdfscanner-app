@@ -28,6 +28,12 @@
     <fields>;
 }
 
+# Keep ML Kit Document Scanner and GMS internal classes/fields
+-keep class com.google.mlkit.** { *; }
+-keepclassmembers class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.internal.mlkit_vision_document_scanner.** { *; }
+-keepclassmembers class com.google.android.gms.internal.mlkit_vision_document_scanner.** { *; }
+
 # Remove all logs
 -assumenosideeffects class android.util.Log {
     public static boolean isLoggable(java.lang.String, int);
