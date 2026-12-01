@@ -1,0 +1,43 @@
+name: Deploy Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+  # Allows you to run this workflow manually from the Actions tab
+  workflow_dispatch:
+
+jobs:
+
+  create-release-notes:
+    uses: ./.github/workflows/create-release-notes.yml
+
+  create-service-json:
+    uses: ./.github/workflows/create-service-json.yml
+    needs: create-release-notes
+    secrets:
+      GOOGLE_SERVICE_JSON: ${{ secrets.GOOGLE_SERVICE_JSON }}
+
+  build-signed-bundle:
+    uses: ./.github/workflows/build-signed-bundle.yml
+    needs: create-service-json
+    secrets:
+      KEYSTORE_PROPERTIES: ${{ secrets.KEYSTORE_PROPERTIES }}
+
+  create-github-release:
+    uses: ./.github/workflows/create-github-release.yml
+    needs: build-signed-bundle
+
+  deploy-to-production-track:
+    uses: ./.github/workflows/deploy-to-open-track.yml
+    needs: build-signed-bundle
+    secrets:
+      SERVICE_ACCOUNT_JSON: ${{ secrets.SERVICE_ACCOUNT_JSON }}
+
+  # It allows to remove artifacts created to use between workflows (google service json, bundles, etc)
+  remove-artifacts:
+    uses: ./.github/workflows/clean-up-artifacts.yml
+    needs: deploy-to-production-track
+    # Run this job even if "needs" job is failed
+    if: success() || failure()
