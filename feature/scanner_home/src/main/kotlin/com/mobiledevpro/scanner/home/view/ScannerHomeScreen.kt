@@ -60,6 +60,7 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import com.mobiledevpro.domain.model.ScannedDocument
 import com.mobiledevpro.scanner.home.view.component.DocumentCard
+import com.mobiledevpro.scanner.home.view.component.GalleryPerspectiveEditor
 import com.mobiledevpro.scanner.home.view.state.ScannerHomeUIState
 import com.mobiledevpro.scanner.home.view.vm.ScannerHomeViewModel
 import com.mobiledevpro.ui.component.ScreenBackground
