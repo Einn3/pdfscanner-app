@@ -14,7 +14,7 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "FolioScan"
+rootProject.name = "Paper"
 
 include(":app")
 include(":core:ui")
