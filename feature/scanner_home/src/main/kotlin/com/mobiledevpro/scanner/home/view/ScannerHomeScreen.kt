@@ -95,7 +95,7 @@ fun ScannerHomeScreen(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 25)
     ) { uris ->
         if (uris.isNotEmpty()) {
-            viewModel.onImagesSelected(uris)
+            viewModel.onGalleryImagesPicked(uris)
         }
     }
 
@@ -147,132 +147,175 @@ fun ScannerHomeScreen(
     }
 
     ScreenBackground {
-        Scaffold(
-            containerColor = MaterialTheme.colorScheme.surface,
-            floatingActionButton = {
-                Box {
-                    SmallFloatingActionButton(
-                        onClick = { scanMenuExpanded = !scanMenuExpanded },
-                        shape = RoundedCornerShape(16.dp),
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        Box(modifier = Modifier.fillMaxSize()) {
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.surface,
+                floatingActionButton = {
+                    Box {
+                        SmallFloatingActionButton(
+                            onClick = { scanMenuExpanded = !scanMenuExpanded },
+                            shape = RoundedCornerShape(16.dp),
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DocumentScanner,
-                                contentDescription = "Opciones de escaneo",
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Escanear",
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                            Icon(
-                                imageVector = if (scanMenuExpanded) {
-                                    Icons.Rounded.ExpandLess
-                                } else {
-                                    Icons.Rounded.ExpandMore
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DocumentScanner,
+                                    contentDescription = "Opciones de escaneo",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Escanear",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                                Icon(
+                                    imageVector = if (scanMenuExpanded) {
+                                        Icons.Rounded.ExpandLess
+                                    } else {
+                                        Icons.Rounded.ExpandMore
+                                    },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+
+                        DropdownMenu(
+                            expanded = scanMenuExpanded,
+                            onDismissRequest = { scanMenuExpanded = false },
+                            shape = RoundedCornerShape(18.dp)
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Cámara",
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
                                 },
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CameraAlt,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    scanMenuExpanded = false
+                                    launchDocumentScanner()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Galería",
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.PhotoLibrary,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    scanMenuExpanded = false
+                                    galleryPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            ) { innerPadding ->
+                when (val state = uiState) {
+                    is ScannerHomeUIState.Loading -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(innerPadding),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                    }
+
+                    is ScannerHomeUIState.Fail -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(innerPadding)
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = state.message,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.error
                             )
                         }
                     }
 
-                    DropdownMenu(
-                        expanded = scanMenuExpanded,
-                        onDismissRequest = { scanMenuExpanded = false },
-                        shape = RoundedCornerShape(18.dp)
-                    ) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "Cámara",
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.CameraAlt,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                scanMenuExpanded = false
-                                launchDocumentScanner()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "Galería",
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.PhotoLibrary,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                scanMenuExpanded = false
-                                galleryPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            }
+                    is ScannerHomeUIState.Success -> {
+                        ScannerHomeContent(
+                            documents = state.documents,
+                            searchQuery = state.searchQuery,
+                            isBuildingPdf = state.isBuildingPdf,
+                            statusBanner = state.statusBanner,
+                            onSearchChanged = viewModel::onSearchQueryChanged,
+                            onOpenDocument = onOpenDocument,
+                            onDeleteDocument = viewModel::onDeleteDocument,
+                            onDismissBanner = viewModel::dismissBanner,
+                            modifier = Modifier.padding(innerPadding)
                         )
                     }
                 }
             }
-        ) { innerPadding ->
-            when (val state = uiState) {
-                is ScannerHomeUIState.Loading -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator()
+
+            if (successState?.isDetectingQuads == true) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.52f)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Surface(
+                            shape = RoundedCornerShape(22.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                                Text(
+                                    text = "Detectando bordes y perspectiva...",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
                     }
                 }
+            }
 
-                is ScannerHomeUIState.Fail -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = state.message,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-
-                is ScannerHomeUIState.Success -> {
-                    ScannerHomeContent(
-                        documents = state.documents,
-                        searchQuery = state.searchQuery,
-                        isBuildingPdf = state.isBuildingPdf,
-                        statusBanner = state.statusBanner,
-                        onSearchChanged = viewModel::onSearchQueryChanged,
-                        onOpenDocument = onOpenDocument,
-                        onDeleteDocument = viewModel::onDeleteDocument,
-                        onDismissBanner = viewModel::dismissBanner,
-                        modifier = Modifier.padding(innerPadding)
-                    )
-                }
+            if (successState != null && successState.galleryDrafts.isNotEmpty()) {
+                GalleryPerspectiveEditor(
+                    drafts = successState.galleryDrafts,
+                    activeIndex = successState.activeDraftIndex,
+                    loadPreviewBitmap = viewModel::loadPreviewBitmap,
+                    onSelectPage = viewModel::onSelectDraftPage,
+                    onQuadChanged = viewModel::onUpdateActiveDraftQuad,
+                    onResetAuto = viewModel::onResetActiveDraftQuadToAuto,
+                    onSetFull = viewModel::onSetActiveDraftQuadFull,
+                    onRotateClockwise = viewModel::onRotateActiveDraftClockwise,
+                    onCancel = viewModel::onCancelGalleryEditor,
+                    onConfirm = { viewModel.onConfirmGalleryDrafts() }
+                )
             }
         }
     }

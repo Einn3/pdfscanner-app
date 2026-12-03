@@ -7,7 +7,6 @@ import com.mobiledevpro.scanner.home.domain.usecase.DeleteDocumentUseCase
 import com.mobiledevpro.scanner.home.domain.usecase.ObserveDocumentsUseCase
 import com.mobiledevpro.scanner.home.view.vm.ScannerHomeViewModel
 import org.koin.android.ext.koin.androidContext
-import org.koin.core.module.dsl.scopedOf
 import org.koin.core.module.dsl.viewModelOf
 import org.koin.dsl.module
 
