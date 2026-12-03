@@ -58,6 +58,11 @@ jobs:
       - name: Assemble Production Release APK
         run: ./gradlew assembleProductionRelease --stacktrace
 
+      - name: Package Paper APK
+        run: |
+          mkdir -p "$RUNNER_TEMP/paper-apk"
+          cp app/build/outputs/apk/production/release/*.apk "$RUNNER_TEMP/paper-apk/Paper.apk"
+
       - name: Remove temporary keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/folioscan-release.jks"
@@ -65,5 +70,5 @@ jobs:
       - name: Upload Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: folioscan-release-apk
-          path: app/build/outputs/apk/production/release/*.apk
+          name: Paper-release-apk
+          path: ${{ runner.temp }}/paper-apk/Paper.apk
