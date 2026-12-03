@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PointF
 import android.graphics.Rect
@@ -15,11 +16,20 @@ import android.graphics.pdf.PdfRenderer
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import com.mobiledevpro.scanner.home.domain.model.DocumentQuad
+import com.mobiledevpro.scanner.home.domain.model.GalleryPageDraft
+import com.mobiledevpro.scanner.home.domain.model.NormalizedPoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.util.ArrayDeque
 import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
 
 data class GeneratedPdfResult(
     val id: String,
@@ -40,11 +50,38 @@ class PdfBuilderEngine(
     private val thumbsDir: File
         get() = File(context.filesDir, "thumbnails").apply { mkdirs() }
 
+    suspend fun loadPreviewBitmap(uri: Uri, maxDimension: Int = 1280): Bitmap? =
+        withContext(Dispatchers.IO) {
+            decodeUriSafely(uri, maxDimension = maxDimension)
+        }
+
+    suspend fun detectDocumentQuad(uri: Uri): DocumentQuad =
+        withContext(Dispatchers.IO) {
+            val bitmap = decodeUriSafely(uri, maxDimension = 720) ?: return@withContext DocumentQuad.DefaultInset
+            try {
+                detectQuadFromBitmap(bitmap)
+            } finally {
+                bitmap.recycle()
+            }
+        }
+
     suspend fun createPdfFromUris(
         uris: List<Uri>,
         customTitle: String? = null
     ): GeneratedPdfResult = withContext(Dispatchers.IO) {
         require(uris.isNotEmpty()) { "No hay páginas para armar el PDF" }
+        val drafts = uris.map { uri ->
+            val quad = detectDocumentQuad(uri)
+            GalleryPageDraft(uri = uri, quad = quad, rotationDegrees = 0)
+        }
+        createPdfFromDrafts(drafts = drafts, customTitle = customTitle)
+    }
+
+    suspend fun createPdfFromDrafts(
+        drafts: List<GalleryPageDraft>,
+        customTitle: String? = null
+    ): GeneratedPdfResult = withContext(Dispatchers.IO) {
+        require(drafts.isNotEmpty()) { "No hay páginas para armar el PDF" }
 
         val id = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
@@ -56,25 +93,33 @@ class PdfBuilderEngine(
         var validPages = 0
 
         try {
-            uris.forEachIndexed { index, uri ->
-                val rawBitmap = decodeUriSafely(uri, maxDimension = 1800) ?: return@forEachIndexed
-                val bitmap = enhanceGalleryDocumentBitmap(rawBitmap)
-                if (bitmap !== rawBitmap) {
+            drafts.forEach { draft ->
+                val rawBitmap = decodeUriSafely(draft.uri, maxDimension = 2000) ?: return@forEach
+                val rectified = rectifyPerspective(
+                    source = rawBitmap,
+                    quad = draft.quad,
+                    rotationDegrees = draft.rotationDegrees
+                )
+                if (rectified !== rawBitmap) {
                     rawBitmap.recycle()
                 }
+                val enhanced = enhanceDocumentReadability(rectified)
+                if (enhanced !== rectified) {
+                    rectified.recycle()
+                }
+
                 try {
-                    // Tamaño carta/A4 proporcional manteniendo relación de aspecto
                     val pageWidth = 1240
-                    val aspect = bitmap.height.toFloat() / bitmap.width.coerceAtLeast(1).toFloat()
-                    val pageHeight = (pageWidth * aspect).toInt().coerceIn(800, 2200)
+                    val aspect = enhanced.height.toFloat() / enhanced.width.coerceAtLeast(1).toFloat()
+                    val pageHeight = (pageWidth * aspect).toInt().coerceIn(760, 2300)
 
                     val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, validPages + 1).create()
                     val page = pdfDocument.startPage(pageInfo)
-                    drawBitmapCentered(page.canvas, bitmap, pageWidth, pageHeight)
+                    drawBitmapCentered(page.canvas, enhanced, pageWidth, pageHeight)
                     pdfDocument.finishPage(page)
                     validPages++
                 } finally {
-                    bitmap.recycle()
+                    enhanced.recycle()
                 }
             }
 
@@ -169,7 +214,7 @@ class PdfBuilderEngine(
         }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
 
     private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
-        val matrix = android.graphics.Matrix()
+        val matrix = Matrix()
         when (orientation) {
             ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
             ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
@@ -193,17 +238,14 @@ class PdfBuilderEngine(
     }
 
     /**
-     * Detecta bordes de documento/recuadro con alto contraste respecto al fondo,
-     * recorta con margen de seguridad y aplica realce de legibilidad tipo escáner.
+     * Realce limpio tipo escáner para mejorar contraste de texto/tinta sobre papel.
      */
-    private fun enhanceGalleryDocumentBitmap(source: Bitmap): Bitmap {
-        val cropped = cropDocumentFrame(source)
-        val enhanced = Bitmap.createBitmap(cropped.width, cropped.height, Bitmap.Config.ARGB_8888)
+    private fun enhanceDocumentReadability(source: Bitmap): Bitmap {
+        val enhanced = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(enhanced)
 
-        // Realce sutil de contraste y brillo para aclarar fondo de hoja/recuadro sin reventar texto
-        val contrast = 1.24f
-        val brightness = 10f
+        val contrast = 1.22f
+        val brightness = 8f
         val translate = (-0.5f * contrast + 0.5f) * 255f + brightness
         val matrix = ColorMatrix(
             floatArrayOf(
@@ -216,257 +258,483 @@ class PdfBuilderEngine(
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
             colorFilter = ColorMatrixColorFilter(matrix)
         }
-        canvas.drawBitmap(cropped, 0f, 0f, paint)
-
-        if (cropped !== source) {
-            cropped.recycle()
-        }
+        canvas.drawBitmap(source, 0f, 0f, paint)
         return enhanced
     }
 
     /**
-     * Detecta la región real del documento/hoja/recuadro mediante proyección de bordes
-     * y gradiente Sobel, evitando que textos, logos o reflejos aislados desvíen el recorte.
+     * Transformación proyectiva de 4 puntos (homografía) desde el cuadrilátero detectado o
+     * ajustado por el usuario hacia un rectángulo ortogonal con compensación de escorzo.
      */
-    private fun cropDocumentFrame(bitmap: Bitmap): Bitmap {
+    private fun rectifyPerspective(
+        source: Bitmap,
+        quad: DocumentQuad,
+        rotationDegrees: Int = 0
+    ): Bitmap {
+        val normalizedRotation = ((rotationDegrees % 360) + 360) % 360
+        val orientedSource: Bitmap = if (normalizedRotation == 0) {
+            source
+        } else {
+            val rotMatrix = Matrix().apply {
+                postRotate(normalizedRotation.toFloat())
+            }
+            Bitmap.createBitmap(source, 0, 0, source.width, source.height, rotMatrix, true)
+        }
+
+        val w = orientedSource.width
+        val h = orientedSource.height
+        if (w < 64 || h < 64) return orientedSource
+
+        val safeQuad = if (quad.isConvex() && quad.area() >= 0.03f) quad else DocumentQuad.Full
+        if (safeQuad.isNearlyFull(tolerance = 0.01f)) {
+            return orientedSource
+        }
+
+        val tl = PointF(safeQuad.topLeft.x * w, safeQuad.topLeft.y * h)
+        val tr = PointF(safeQuad.topRight.x * w, safeQuad.topRight.y * h)
+        val br = PointF(safeQuad.bottomRight.x * w, safeQuad.bottomRight.y * h)
+        val bl = PointF(safeQuad.bottomLeft.x * w, safeQuad.bottomLeft.y * h)
+
+        val topWidth = hypot((tr.x - tl.x).toDouble(), (tr.y - tl.y).toDouble()).toFloat()
+        val bottomWidth = hypot((br.x - bl.x).toDouble(), (br.y - bl.y).toDouble()).toFloat()
+        val leftHeight = hypot((bl.x - tl.x).toDouble(), (bl.y - tl.y).toDouble()).toFloat()
+        val rightHeight = hypot((br.x - tr.x).toDouble(), (br.y - tr.y).toDouble()).toFloat()
+
+        var targetW = max(topWidth, bottomWidth).coerceAtLeast(120f)
+        var targetH = max(leftHeight, rightHeight).coerceAtLeast(120f)
+
+        // Compensa el acortamiento visual (escorzo) cuando la cámara estaba inclinada
+        val horizRatio = max(topWidth, bottomWidth) / min(topWidth, bottomWidth).coerceAtLeast(1f)
+        val vertRatio = max(leftHeight, rightHeight) / min(leftHeight, rightHeight).coerceAtLeast(1f)
+        if (horizRatio > 1.06f && horizRatio >= vertRatio) {
+            val boost = (1f + (horizRatio - 1f) * 0.55f).coerceIn(1f, 1.38f)
+            targetH *= boost
+        } else if (vertRatio > 1.06f) {
+            val boost = (1f + (vertRatio - 1f) * 0.55f).coerceIn(1f, 1.38f)
+            targetW *= boost
+        }
+
+        // Limita dimensión máxima para evitar OOM en recortes muy amplificados
+        val maxSide = max(targetW, targetH)
+        if (maxSide > 2200f) {
+            val down = 2200f / maxSide
+            targetW *= down
+            targetH *= down
+        }
+
+        val outW = targetW.toInt().coerceAtLeast(120)
+        val outH = targetH.toInt().coerceAtLeast(120)
+
+        val srcQuad = floatArrayOf(
+            tl.x, tl.y,
+            tr.x, tr.y,
+            br.x, br.y,
+            bl.x, bl.y
+        )
+        val dstQuad = floatArrayOf(
+            0f, 0f,
+            outW.toFloat(), 0f,
+            outW.toFloat(), outH.toFloat(),
+            0f, outH.toFloat()
+        )
+
+        val perspective = Matrix()
+        val mapped = perspective.setPolyToPoly(srcQuad, 0, dstQuad, 0, 4)
+        if (!mapped) {
+            return orientedSource
+        }
+
+        val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.WHITE)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+        canvas.drawBitmap(orientedSource, perspective, paint)
+        if (orientedSource !== source) {
+            orientedSource.recycle()
+        }
+        return out
+    }
+
+    /**
+     * Detecta el cuadrilátero (4 esquinas) del documento en una imagen de galería:
+     * 1. Gradiente Sobel multicanal (R, G, B) + contraste respecto al fondo perimetral.
+     * 2. Cierre morfológico + componente conectado principal para aislar la hoja/tarjeta.
+     * 3. Ajuste RANSAC de las 4 rectas de borde (superior, inferior, izquierda, derecha)
+     *    e intersección de sus 4 vértices para obtener las esquinas reales con perspectiva.
+     */
+    private fun detectQuadFromBitmap(bitmap: Bitmap): DocumentQuad {
         val w = bitmap.width
         val h = bitmap.height
-        if (w < 120 || h < 120) return bitmap
+        if (w < 120 || h < 120) return DocumentQuad.DefaultInset
 
         val sampleW = 240
-        val sampleH = (sampleW * (h.toFloat() / w.toFloat())).toInt().coerceAtLeast(160)
+        val sampleH = (sampleW * (h.toFloat() / w.toFloat())).toInt().coerceIn(140, 360)
         val small = Bitmap.createScaledBitmap(bitmap, sampleW, sampleH, true)
 
-        val luma = FloatArray(sampleW * sampleH)
-        val sat = FloatArray(sampleW * sampleH)
-        val pixels = IntArray(sampleW * sampleH)
+        val size = sampleW * sampleH
+        val rArr = FloatArray(size)
+        val gArr = FloatArray(size)
+        val bArr = FloatArray(size)
+        val luma = FloatArray(size)
+        val sat = FloatArray(size)
+        val pixels = IntArray(size)
         small.getPixels(pixels, 0, sampleW, 0, 0, sampleW, sampleH)
         small.recycle()
 
-        for (i in pixels.indices) {
+        for (i in 0 until size) {
             val p = pixels[i]
             val r = ((p ushr 16) and 0xFF).toFloat()
             val g = ((p ushr 8) and 0xFF).toFloat()
             val b = (p and 0xFF).toFloat()
+            rArr[i] = r
+            gArr[i] = g
+            bArr[i] = b
             luma[i] = 0.299f * r + 0.587f * g + 0.114f * b
-            val maxC = maxOf(r, g, b)
-            val minC = minOf(r, g, b)
-            sat[i] = maxC - minC
+            sat[i] = maxOf(r, g, b) - minOf(r, g, b)
         }
 
-        // Gradiente Sobel para localizar bordes estructurales del documento
-        val grad = FloatArray(sampleW * sampleH)
+        // Gradiente Sobel multicanal para detectar bordes cromáticos y de luminancia
+        val grad = FloatArray(size)
         var gradSum = 0.0
         var gradSamples = 0
         for (y in 1 until sampleH - 1) {
             val rowOff = y * sampleW
             for (x in 1 until sampleW - 1) {
-                val gx = -luma[rowOff - sampleW + x - 1] + luma[rowOff - sampleW + x + 1] -
-                    2f * luma[rowOff + x - 1] + 2f * luma[rowOff + x + 1] -
-                    luma[rowOff + sampleW + x - 1] + luma[rowOff + sampleW + x + 1]
-                val gy = -luma[rowOff - sampleW + x - 1] - 2f * luma[rowOff - sampleW + x] - luma[rowOff - sampleW + x + 1] +
-                    luma[rowOff + sampleW + x - 1] + 2f * luma[rowOff + sampleW + x] + luma[rowOff + sampleW + x + 1]
-                val mag = kotlin.math.hypot(gx.toDouble(), gy.toDouble()).toFloat()
-                grad[rowOff + x] = mag
+                val idx = rowOff + x
+                val gR = sobelAt(rArr, sampleW, rowOff, x)
+                val gG = sobelAt(gArr, sampleW, rowOff, x)
+                val gB = sobelAt(bArr, sampleW, rowOff, x)
+                val mag = maxOf(gR, gG, gB)
+                grad[idx] = mag
                 gradSum += mag
                 gradSamples++
             }
         }
         val meanGrad = (gradSum / gradSamples.coerceAtLeast(1)).toFloat()
-        val gradThreshold = maxOf(meanGrad * 1.35f, 15f)
+        val gradThreshold = maxOf(meanGrad * 1.45f, 18f)
 
-        // Estima luminancia y saturación de fondo con la mediana de una franja perimetral de 4 px
-        val borderLuma = ArrayList<Float>(sampleW * 8 + sampleH * 8)
-        val borderSat = ArrayList<Float>(sampleW * 8 + sampleH * 8)
+        // Estima color de fondo mediante mediana del anillo perimetral de 4 px
+        val borderR = ArrayList<Float>(sampleW * 8 + sampleH * 8)
+        val borderG = ArrayList<Float>(sampleW * 8 + sampleH * 8)
+        val borderB = ArrayList<Float>(sampleW * 8 + sampleH * 8)
+        val borderL = ArrayList<Float>(sampleW * 8 + sampleH * 8)
         for (b in 0 until 4) {
             for (x in 0 until sampleW) {
-                val topIdx = b * sampleW + x
-                val botIdx = (sampleH - 1 - b) * sampleW + x
-                borderLuma.add(luma[topIdx])
-                borderLuma.add(luma[botIdx])
-                borderSat.add(sat[topIdx])
-                borderSat.add(sat[botIdx])
+                val t = b * sampleW + x
+                val bt = (sampleH - 1 - b) * sampleW + x
+                borderR.add(rArr[t]); borderR.add(rArr[bt])
+                borderG.add(gArr[t]); borderG.add(gArr[bt])
+                borderB.add(bArr[t]); borderB.add(bArr[bt])
+                borderL.add(luma[t]); borderL.add(luma[bt])
             }
             for (y in 4 until sampleH - 4) {
-                val leftIdx = y * sampleW + b
-                val rightIdx = y * sampleW + (sampleW - 1 - b)
-                borderLuma.add(luma[leftIdx])
-                borderLuma.add(luma[rightIdx])
-                borderSat.add(sat[leftIdx])
-                borderSat.add(sat[rightIdx])
+                val l = y * sampleW + b
+                val r = y * sampleW + (sampleW - 1 - b)
+                borderR.add(rArr[l]); borderR.add(rArr[r])
+                borderG.add(gArr[l]); borderG.add(gArr[r])
+                borderB.add(bArr[l]); borderB.add(bArr[r])
+                borderL.add(luma[l]); borderL.add(luma[r])
             }
         }
-        borderLuma.sort()
-        borderSat.sort()
-        val bgLuma = borderLuma[borderLuma.size / 2]
-        val bgSat = borderSat[borderSat.size / 2]
+        borderR.sort(); borderG.sort(); borderB.sort(); borderL.sort()
+        val bgR = borderR[borderR.size / 2]
+        val bgG = borderG[borderG.size / 2]
+        val bgB = borderB[borderB.size / 2]
+        val bgLuma = borderL[borderL.size / 2]
 
-        fun isDocPixel(idx: Int): Boolean {
-            val lDiff = kotlin.math.abs(luma[idx] - bgLuma)
-            val sDiff = kotlin.math.abs(sat[idx] - bgSat)
-            val isLightPaper = luma[idx] > bgLuma + 16f && sat[idx] < 50f
-            val isColorPanel = sDiff > 22f && lDiff > 8f
-            return grad[idx] > gradThreshold || lDiff > 20f || isLightPaper || isColorPanel
-        }
-
-        // Acumula energía de documento por fila y por columna para ubicar la caja del documento
-        val rowEnergy = FloatArray(sampleH)
-        val colEnergy = FloatArray(sampleW)
-        for (y in 0 until sampleH) {
-            var count = 0
+        // Máscara binaria de documento
+        val rawMask = BooleanArray(size)
+        for (y in 2 until sampleH - 2) {
+            val rowOff = y * sampleW
             for (x in 2 until sampleW - 2) {
-                if (isDocPixel(y * sampleW + x)) count++
+                val idx = rowOff + x
+                val dr = rArr[idx] - bgR
+                val dg = gArr[idx] - bgG
+                val db = bArr[idx] - bgB
+                val colorDist = sqrt((dr * dr + dg * dg + db * db).toDouble()).toFloat()
+                val lDiff = abs(luma[idx] - bgLuma)
+                val isLightSheet = luma[idx] > bgLuma + 18f && sat[idx] < 55f
+                rawMask[idx] = colorDist > 28f || lDiff > 22f || isLightSheet || grad[idx] > gradThreshold * 1.15f
             }
-            rowEnergy[y] = count.toFloat() / (sampleW - 4).coerceAtLeast(1)
         }
-        for (x in 0 until sampleW) {
-            var count = 0
-            for (y in 2 until sampleH - 2) {
-                if (isDocPixel(y * sampleW + x)) count++
+
+        // Cierre morfológico 3x3 (dilatación + erosión) para unir bordes discontinuos
+        val dilated = morphOp(rawMask, sampleW, sampleH, dilate = true)
+        val closed = morphOp(dilated, sampleW, sampleH, dilate = false)
+
+        // Componente conectado más grande (el cuerpo del documento)
+        val docMask = extractLargestComponent(closed, sampleW, sampleH)
+        var docPixels = 0
+        for (v in docMask) if (v) docPixels++
+        val docCoverage = docPixels.toFloat() / size.toFloat()
+
+        // Si el documento ya ocupa casi todo el encuadre sin margen de fondo, devuelve recuadro completo
+        if (docCoverage > 0.93f) {
+            return DocumentQuad.Full
+        }
+        if (docCoverage < 0.12f) {
+            return DocumentQuad.DefaultInset
+        }
+
+        // Obtiene caja envolvente del componente principal
+        var minX = sampleW
+        var maxX = 0
+        var minY = sampleH
+        var maxY = 0
+        for (y in 2 until sampleH - 2) {
+            val rowOff = y * sampleW
+            for (x in 2 until sampleW - 2) {
+                if (docMask[rowOff + x]) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
             }
-            colEnergy[x] = count.toFloat() / (sampleH - 4).coerceAtLeast(1)
+        }
+        if (maxX - minX < 24 || maxY - minY < 24) {
+            return DocumentQuad.DefaultInset
         }
 
-        // Busca el inicio y fin de la región principal donde la densidad de documento supera el umbral
-        val rowThresh = 0.24f
-        val colThresh = 0.24f
+        // Recolecta puntos de contorno sobre las 4 caras del documento
+        val spanX = maxX - minX
+        val spanY = maxY - minY
+        val trimX = (spanX * 0.08f).toInt()
+        val trimY = (spanY * 0.08f).toInt()
 
-        var topS = 0
-        while (topS < (sampleH * 0.48f).toInt()) {
-            val e0 = rowEnergy[topS]
-            val e1 = rowEnergy[(topS + 1).coerceAtMost(sampleH - 1)]
-            val e2 = rowEnergy[(topS + 2).coerceAtMost(sampleH - 1)]
-            if (e0 > rowThresh && e1 > rowThresh * 0.85f && e2 > rowThresh * 0.85f) break
-            topS++
+        val topPts = ArrayList<PointF>()
+        val botPts = ArrayList<PointF>()
+        for (x in (minX + trimX)..(maxX - trimX)) {
+            for (y in max(2, minY - 4)..min(sampleH - 3, minY + (spanY * 0.35f).toInt())) {
+                if (docMask[y * sampleW + x]) {
+                    topPts.add(PointF(x.toFloat(), y.toFloat()))
+                    break
+                }
+            }
+            for (y in min(sampleH - 3, maxY + 4) downTo max(2, maxY - (spanY * 0.35f).toInt())) {
+                if (docMask[y * sampleW + x]) {
+                    botPts.add(PointF(x.toFloat(), y.toFloat()))
+                    break
+                }
+            }
         }
 
-        var bottomS = sampleH - 1
-        while (bottomS > (sampleH * 0.52f).toInt()) {
-            val e0 = rowEnergy[bottomS]
-            val e1 = rowEnergy[(bottomS - 1).coerceAtLeast(0)]
-            val e2 = rowEnergy[(bottomS - 2).coerceAtLeast(0)]
-            if (e0 > rowThresh && e1 > rowThresh * 0.85f && e2 > rowThresh * 0.85f) break
-            bottomS--
-        }
-        bottomS = bottomS.coerceAtLeast(topS + 12)
-
-        var leftS = 0
-        while (leftS < (sampleW * 0.48f).toInt()) {
-            val e0 = colEnergy[leftS]
-            val e1 = colEnergy[(leftS + 1).coerceAtMost(sampleW - 1)]
-            val e2 = colEnergy[(leftS + 2).coerceAtMost(sampleW - 1)]
-            if (e0 > colThresh && e1 > colThresh * 0.85f && e2 > colThresh * 0.85f) break
-            leftS++
+        val leftPts = ArrayList<PointF>()
+        val rightPts = ArrayList<PointF>()
+        for (y in (minY + trimY)..(maxY - trimY)) {
+            for (x in max(2, minX - 4)..min(sampleW - 3, minX + (spanX * 0.35f).toInt())) {
+                if (docMask[y * sampleW + x]) {
+                    leftPts.add(PointF(x.toFloat(), y.toFloat()))
+                    break
+                }
+            }
+            for (x in min(sampleW - 3, maxX + 4) downTo max(2, maxX - (spanX * 0.35f).toInt())) {
+                if (docMask[y * sampleW + x]) {
+                    rightPts.add(PointF(x.toFloat(), y.toFloat()))
+                    break
+                }
+            }
         }
 
-        var rightS = sampleW - 1
-        while (rightS > (sampleW * 0.52f).toInt()) {
-            val e0 = colEnergy[rightS]
-            val e1 = colEnergy[(rightS - 1).coerceAtLeast(0)]
-            val e2 = colEnergy[(rightS - 2).coerceAtLeast(0)]
-            if (e0 > colThresh && e1 > colThresh * 0.85f && e2 > colThresh * 0.85f) break
-            rightS--
-        }
-        rightS = rightS.coerceAtLeast(leftS + 12)
+        val topLine = fitLineRansac(topPts, horizontal = true)
+            ?: Line2D(0f, 1f, -minY.toFloat())
+        val botLine = fitLineRansac(botPts, horizontal = true)
+            ?: Line2D(0f, 1f, -maxY.toFloat())
+        val leftLine = fitLineRansac(leftPts, horizontal = false)
+            ?: Line2D(1f, 0f, -minX.toFloat())
+        val rightLine = fitLineRansac(rightPts, horizontal = false)
+            ?: Line2D(1f, 0f, -maxX.toFloat())
 
-        val normLeft = (leftS.toFloat() / sampleW).coerceIn(0f, 0.45f)
-        val normTop = (topS.toFloat() / sampleH).coerceIn(0f, 0.45f)
-        val normRight = ((rightS + 1).toFloat() / sampleW).coerceIn(0.55f, 1f)
-        val normBottom = ((bottomS + 1).toFloat() / sampleH).coerceIn(0.55f, 1f)
+        val tlRaw = intersectLines(topLine, leftLine) ?: PointF(minX.toFloat(), minY.toFloat())
+        val trRaw = intersectLines(topLine, rightLine) ?: PointF(maxX.toFloat(), minY.toFloat())
+        val brRaw = intersectLines(botLine, rightLine) ?: PointF(maxX.toFloat(), maxY.toFloat())
+        val blRaw = intersectLines(botLine, leftLine) ?: PointF(minX.toFloat(), maxY.toFloat())
 
-        // Margen de respiro del 1.2% para no morder bordes exteriores ni dejar franjas amplias
-        val padX = (w * 0.012f).toInt()
-        val padY = (h * 0.012f).toInt()
+        // Pequeño respiro del 0.8% hacia afuera para no cortar el borde del papel
+        val cx = (tlRaw.x + trRaw.x + brRaw.x + blRaw.x) * 0.25f
+        val cy = (tlRaw.y + trRaw.y + brRaw.y + blRaw.y) * 0.25f
 
-        val cropLeft = ((w * normLeft).toInt() - padX).coerceIn(0, w - 2)
-        val cropTop = ((h * normTop).toInt() - padY).coerceIn(0, h - 2)
-        val cropRight = ((w * normRight).toInt() + padX).coerceIn(cropLeft + 1, w)
-        val cropBottom = ((h * normBottom).toInt() + padY).coerceIn(cropTop + 1, h)
-
-        val cropW = cropRight - cropLeft
-        val cropH = cropBottom - cropTop
-
-        val origArea = (w * h).toFloat()
-        val croppedArea = (cropW * cropH).toFloat()
-        val ratio = croppedArea / origArea.coerceAtLeast(1f)
-        if (ratio !in 0.18f..0.985f) {
-            return bitmap
+        fun expandAndNormalize(p: PointF): NormalizedPoint {
+            val ex = cx + (p.x - cx) * 1.016f
+            val ey = cy + (p.y - cy) * 1.016f
+            return NormalizedPoint(
+                x = (ex / sampleW.toFloat()).coerceIn(0f, 1f),
+                y = (ey / sampleH.toFloat()).coerceIn(0f, 1f)
+            )
         }
 
-        val rectCropped = Bitmap.createBitmap(bitmap, cropLeft, cropTop, cropW, cropH)
-        return deskewAndRectifyQuad(rectCropped)
+        val candidate = DocumentQuad(
+            topLeft = expandAndNormalize(tlRaw),
+            topRight = expandAndNormalize(trRaw),
+            bottomRight = expandAndNormalize(brRaw),
+            bottomLeft = expandAndNormalize(blRaw)
+        )
+
+        if (!candidate.isConvex() || candidate.area() !in 0.12f..0.99f) {
+            return DocumentQuad.DefaultInset
+        }
+        return candidate
     }
 
-    /**
-     * Estima la inclinación real de los bordes superior e inferior del documento
-     * y endereza la imagen manteniendo todo el contenido dentro del lienzo sin recortes agresivos.
-     */
-    private fun deskewAndRectifyQuad(source: Bitmap): Bitmap {
-        val w = source.width
-        val h = source.height
-        if (w < 120 || h < 120) return source
+    private fun sobelAt(channel: FloatArray, width: Int, rowOff: Int, x: Int): Float {
+        val gx = -channel[rowOff - width + x - 1] + channel[rowOff - width + x + 1] -
+            2f * channel[rowOff + x - 1] + 2f * channel[rowOff + x + 1] -
+            channel[rowOff + width + x - 1] + channel[rowOff + width + x + 1]
+        val gy = -channel[rowOff - width + x - 1] - 2f * channel[rowOff - width + x] - channel[rowOff - width + x + 1] +
+            channel[rowOff + width + x - 1] + 2f * channel[rowOff + width + x] + channel[rowOff + width + x + 1]
+        return hypot(gx.toDouble(), gy.toDouble()).toFloat()
+    }
 
-        val sampleW = 160
-        val sampleH = (sampleW * (h.toFloat() / w.toFloat())).toInt().coerceAtLeast(120)
-        val small = Bitmap.createScaledBitmap(source, sampleW, sampleH, true)
-
-        val luma = FloatArray(sampleW * sampleH)
-        val pixels = IntArray(sampleW * sampleH)
-        small.getPixels(pixels, 0, sampleW, 0, 0, sampleW, sampleH)
-        small.recycle()
-
-        for (i in pixels.indices) {
-            val p = pixels[i]
-            luma[i] = 0.299f * ((p ushr 16) and 0xFF) +
-                0.587f * ((p ushr 8) and 0xFF) +
-                0.114f * (p and 0xFF)
-        }
-
-        fun firstContentRowInBand(xFrom: Int, xTo: Int, yStart: Int, yEnd: Int, step: Int): Float? {
-            val bg = luma[yStart.coerceIn(0, sampleH - 1) * sampleW + ((xFrom + xTo) / 2)]
-            var y = yStart
-            while (y != yEnd) {
-                var active = 0
-                for (x in xFrom..xTo) {
-                    if (kotlin.math.abs(luma[y * sampleW + x] - bg) > 22f) active++
+    private fun morphOp(mask: BooleanArray, w: Int, h: Int, dilate: Boolean): BooleanArray {
+        val out = BooleanArray(w * h)
+        for (y in 1 until h - 1) {
+            val rowOff = y * w
+            for (x in 1 until w - 1) {
+                var hit = !dilate
+                loop@ for (dy in -1..1) {
+                    val r = (y + dy) * w
+                    for (dx in -1..1) {
+                        val v = mask[r + x + dx]
+                        if (dilate && v) {
+                            hit = true
+                            break@loop
+                        }
+                        if (!dilate && !v) {
+                            hit = false
+                            break@loop
+                        }
+                    }
                 }
-                if (active > (xTo - xFrom + 1) * 0.30f) {
-                    return y.toFloat() / sampleH
-                }
-                y += step
+                out[rowOff + x] = hit
             }
-            return null
+        }
+        return out
+    }
+
+    private fun extractLargestComponent(mask: BooleanArray, w: Int, h: Int): BooleanArray {
+        val visited = BooleanArray(w * h)
+        var bestComponent = IntArray(0)
+        val queue = ArrayDeque<Int>()
+
+        for (y in 2 until h - 2) {
+            for (x in 2 until w - 2) {
+                val start = y * w + x
+                if (!mask[start] || visited[start]) continue
+                visited[start] = true
+                queue.clear()
+                queue.add(start)
+                val comp = ArrayList<Int>(512)
+                while (queue.isNotEmpty()) {
+                    val cur = queue.removeFirst()
+                    comp.add(cur)
+                    val cx = cur % w
+                    val cy = cur / w
+                    if (cx > 1 && mask[cur - 1] && !visited[cur - 1]) {
+                        visited[cur - 1] = true; queue.add(cur - 1)
+                    }
+                    if (cx < w - 2 && mask[cur + 1] && !visited[cur + 1]) {
+                        visited[cur + 1] = true; queue.add(cur + 1)
+                    }
+                    if (cy > 1 && mask[cur - w] && !visited[cur - w]) {
+                        visited[cur - w] = true; queue.add(cur - w)
+                    }
+                    if (cy < h - 2 && mask[cur + w] && !visited[cur + w]) {
+                        visited[cur + w] = true; queue.add(cur + w)
+                    }
+                }
+                if (comp.size > bestComponent.size) {
+                    bestComponent = comp.toIntArray()
+                }
+            }
         }
 
-        val midX = sampleW / 2
-        val topBandLimit = (sampleH * 0.25f).toInt().coerceAtLeast(4)
-        val botBandLimit = (sampleH * 0.75f).toInt().coerceAtMost(sampleH - 5)
-
-        val topLeft = firstContentRowInBand(6, midX - 6, 1, topBandLimit, 1)
-        val topRight = firstContentRowInBand(midX + 6, sampleW - 7, 1, topBandLimit, 1)
-        val botLeft = firstContentRowInBand(6, midX - 6, sampleH - 2, botBandLimit, -1)
-        val botRight = firstContentRowInBand(midX + 6, sampleW - 7, sampleH - 2, botBandLimit, -1)
-
-        val angles = ArrayList<Double>(2)
-        if (topLeft != null && topRight != null) {
-            angles.add(kotlin.math.atan2(((topRight - topLeft) * h).toDouble(), (w * 0.5).toDouble()))
+        val out = BooleanArray(w * h)
+        for (idx in bestComponent) {
+            out[idx] = true
         }
-        if (botLeft != null && botRight != null) {
-            angles.add(kotlin.math.atan2(((botRight - botLeft) * h).toDouble(), (w * 0.5).toDouble()))
-        }
-        if (angles.isEmpty()) return source
+        return out
+    }
 
-        val angleDeg = Math.toDegrees(angles.average()).toFloat()
-        if (kotlin.math.abs(angleDeg) !in 1.5f..15f) {
-            return source
+    private data class Line2D(val a: Float, val b: Float, val c: Float)
+
+    /**
+     * Ajusta una recta 2D (a*x + b*y + c = 0) con RANSAC determinista + mínimos cuadrados sobre inliers.
+     */
+    private fun fitLineRansac(points: List<PointF>, horizontal: Boolean): Line2D? {
+        if (points.size < 6) return null
+        val n = points.size
+        var bestInliers = emptyList<PointF>()
+        val distThresh = 2.4f
+
+        val step = max(1, n / 18)
+        var i = 0
+        while (i < n - 2) {
+            var j = i + max(3, n / 4)
+            while (j < n) {
+                val p1 = points[i]
+                val p2 = points[j]
+                val dx = p2.x - p1.x
+                val dy = p2.y - p1.y
+                val len = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                if (len > 8f) {
+                    val a = -dy / len
+                    val b = dx / len
+                    val c = -(a * p1.x + b * p1.y)
+                    val inliers = ArrayList<PointF>(n)
+                    for (p in points) {
+                        if (abs(a * p.x + b * p.y + c) <= distThresh) {
+                            inliers.add(p)
+                        }
+                    }
+                    if (inliers.size > bestInliers.size) {
+                        bestInliers = inliers
+                    }
+                }
+                j += step
+            }
+            i += step
         }
 
-        val rotMatrix = android.graphics.Matrix().apply {
-            postRotate(-angleDeg, w * 0.5f, h * 0.5f)
+        val fitPts = if (bestInliers.size >= 5) bestInliers else points
+        return if (horizontal) {
+            // y = m*x + b0 -> m*x - y + b0 = 0
+            var sx = 0.0; var sy = 0.0; var sxx = 0.0; var sxy = 0.0
+            for (p in fitPts) {
+                sx += p.x; sy += p.y; sxx += p.x * p.x; sxy += p.x * p.y
+            }
+            val k = fitPts.size.toDouble()
+            val denom = k * sxx - sx * sx
+            if (abs(denom) < 1e-4) {
+                Line2D(0f, 1f, -(sy / k).toFloat())
+            } else {
+                val m = ((k * sxy - sx * sy) / denom).toFloat()
+                val b0 = ((sy - m * sx) / k).toFloat()
+                Line2D(m, -1f, b0)
+            }
+        } else {
+            // x = m*y + b0 -> -x + m*y + b0 = 0
+            var sx = 0.0; var sy = 0.0; var syy = 0.0; var sxy = 0.0
+            for (p in fitPts) {
+                sx += p.x; sy += p.y; syy += p.y * p.y; sxy += p.x * p.y
+            }
+            val k = fitPts.size.toDouble()
+            val denom = k * syy - sy * sy
+            if (abs(denom) < 1e-4) {
+                Line2D(1f, 0f, -(sx / k).toFloat())
+            } else {
+                val m = ((k * sxy - sx * sy) / denom).toFloat()
+                val b0 = ((sx - m * sy) / k).toFloat()
+                Line2D(-1f, m, b0)
+            }
         }
-        val rotated = Bitmap.createBitmap(source, 0, 0, w, h, rotMatrix, true)
-        source.recycle()
-        return rotated
+    }
+
+    private fun intersectLines(l1: Line2D, l2: Line2D): PointF? {
+        val det = l1.a * l2.b - l2.a * l1.b
+        if (abs(det) < 1e-5f) return null
+        val x = (l1.b * l2.c - l2.b * l1.c) / det
+        val y = (l2.a * l1.c - l1.a * l2.c) / det
+        return PointF(x, y)
     }
 
     private fun drawBitmapCentered(canvas: Canvas, bitmap: Bitmap, width: Int, height: Int) {
@@ -513,7 +781,7 @@ class PdfBuilderEngine(
             rawThumb.eraseColor(Color.WHITE)
             page.render(rawThumb, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
 
-            val bitmap = enhanceGalleryDocumentBitmap(rawThumb)
+            val bitmap = enhanceDocumentReadability(rawThumb)
             if (bitmap !== rawThumb) {
                 rawThumb.recycle()
             }
