@@ -68,7 +68,7 @@ jobs:
         run: rm -f "$RUNNER_TEMP/folioscan-release.jks"
 
       - name: Upload Release APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Paper-release-apk
           path: ${{ runner.temp }}/paper-apk/Paper.apk
